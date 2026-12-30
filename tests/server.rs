@@ -114,3 +114,96 @@ async fn accounts_on_a_real_server() -> Result<(), Error> {
     meta.connection().close().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn channels_acls_and_conf_on_a_real_server() -> Result<(), Error> {
+    use mumble_ice::{Acl, Group, perm};
+    let Some((addr, secret)) = env() else {
+        eprintln!("MUMBLE_ICE_TEST_ADDR not set: skipped");
+        return Ok(());
+    };
+    let meta = Meta::connect(addr.as_str(), Some(&secret)).await?;
+    let server = meta.default_server().await?;
+    let pid = std::process::id();
+
+    // a channel with a link, under the root
+    let a = server.add_channel(&format!("Test A {pid}"), 0).await?;
+    let b = server.add_channel(&format!("Test B {pid}"), a).await?;
+    let mut state = server.channel_state(b).await?;
+    assert_eq!((state.parent, state.links.is_empty()), (a, true));
+    state.links = vec![a];
+    state.description = "linked".into();
+    server.set_channel_state(&state).await?;
+    let state = server.channel_state(b).await?;
+    assert_eq!((state.links.clone(), state.description.as_str()), (vec![a], "linked"));
+    assert!(server.channels().await?.contains_key(&b));
+
+    // an account, its entry and a group in A; B inherits them
+    let name = format!("Test ACL {pid}");
+    let uid = server
+        .register_user(&Registration::new().name(&name).password("pw"))
+        .await?;
+    let mut acl = server.acl(a).await?;
+    assert!(acl.inherit, "a new channel inherits");
+    acl.acls.push(Acl::user(uid, perm::ENTER | perm::SPEAK, 0));
+    acl.acls.push(Acl::group("crew", perm::ENTER, 0));
+    acl.groups.push(Group {
+        name: "crew".into(),
+        inherit: true,
+        inheritable: true,
+        add: vec![uid],
+        ..Default::default()
+    });
+    server.set_acl(a, &acl).await?;
+    let own = server.acl(a).await?.own();
+    assert!(
+        own.acls.contains(&Acl::user(uid, perm::ENTER | perm::SPEAK, 0)),
+        "{own:?}"
+    );
+    let crew = own.groups.iter().find(|g| g.name == "crew").expect("the group");
+    assert_eq!((crew.add.clone(), crew.members.clone()), (vec![uid], vec![uid]));
+    let in_b = server.acl(b).await?;
+    assert!(
+        in_b.acls.iter().any(|x| x.inherited && x.group == "crew"),
+        "inherited from A: {in_b:?}"
+    );
+    assert!(in_b.own().acls.is_empty());
+    // a read, change, write of B keeps what it inherits out of B's own
+    server.set_acl(b, &in_b).await?;
+    assert!(server.acl(b).await?.own().acls.is_empty());
+
+    // names and ids
+    assert_eq!(server.user_names(&[uid]).await?.get(&uid), Some(&name));
+    assert_eq!(server.user_ids(&[name.as_str()]).await?.get(&name), Some(&uid));
+
+    // the calls about a session: a session that doesn't exist
+    for e in [
+        server.state(99_999).await.err(),
+        server.send_message(99_999, "hi").await.err(),
+        server.certificate_list(99_999).await.err(),
+        server.effective_permissions(99_999, a).await.err(),
+        server.add_user_to_group(a, 99_999, "crew").await.err(),
+    ] {
+        let e = e.expect("no such session");
+        assert!(e.is(MumbleException::InvalidSession), "{e}");
+    }
+    server.send_message_channel(b, true, "a test message").await?;
+    let e = server.acl(99_999).await.expect_err("no such channel");
+    assert!(e.is(MumbleException::InvalidChannel), "{e}");
+
+    // configuration
+    let key = "registername";
+    let before = server.conf(key).await?;
+    server.set_conf(key, &format!("Test {pid}")).await?;
+    assert_eq!(server.conf(key).await?, format!("Test {pid}"));
+    assert_eq!(
+        server.all_conf().await?.get(key).map(String::as_str),
+        Some(format!("Test {pid}").as_str())
+    );
+    server.set_conf(key, &before).await?;
+
+    server.remove_channel(a).await?;
+    assert!(!server.channels().await?.contains_key(&b), "B went with A");
+    server.unregister_user(uid).await?;
+    Ok(())
+}

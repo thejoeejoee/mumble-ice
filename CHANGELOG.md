@@ -6,6 +6,17 @@ A release's section here becomes its GitHub release notes.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+### Added
+
+- `Server`: `state`, `set_state`, `move_user`, `send_message`, `send_message_channel`,
+  `certificate_list`, `has_permission`, `effective_permissions`.
+- ACLs and groups: `acl`, `set_acl`, `add_user_to_group`, `remove_user_from_group`, the types `Acl`,
+  `Group`, `ChannelAcl` and the permission bits in `perm`.
+- Channels: `channel_state`, `set_channel_state`, `add_channel`, `remove_channel`.
+- `user_names`, `user_ids`, `conf`, `all_conf`, `set_conf`.
+
 ## [0.1.0] - 2026-12-30
 
 ### Added
@@ -18,5 +29,6 @@ A release's section here becomes its GitHub release notes.
 - The Ice protocol 1.0 with the encoding 1.1 in `mumble_ice::wire`, over one async (tokio) TCP connection.
 - The `info` example.
 
-[Unreleased]: https://github.com/thejoeejoee/mumble-ice/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/thejoeejoee/mumble-ice/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/thejoeejoee/mumble-ice/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/thejoeejoee/mumble-ice/releases/tag/v0.1.0

@@ -1,6 +1,6 @@
 [package]
 name = "mumble-ice"
-version = "0.1.0"
+version = "0.2.0"
 description = "Async Rust client for the Mumble server's Ice admin API: speaks the Ice protocol itself, no ZeroC libraries or Slice compiler"
 edition = "2024"
 rust-version = "1.85"

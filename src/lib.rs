@@ -22,9 +22,9 @@
 //! The server needs Ice on (mumble-server.ini: `ice="tcp -h 127.0.0.1 -p 6502"`) and, for anything
 //! but reading, `icesecretwrite`, which goes along with every call.
 //!
-//! Covered so far: [`Meta`] (version, servers), and of [`Server`] the accounts, the users, the
-//! channels and kicking. Not yet: callbacks (`addCallback`, `setAuthenticator`), ACLs, bans, the
-//! channel tree. The data types follow `MumbleServer.ice` of Mumble 1.5 and 1.6 (the same there).
+//! Covered so far: [`Meta`] (version, servers), and of [`Server`] the accounts, the users and
+//! their state, the channels, ACLs and groups, permissions, messages, the configuration. Not yet:
+//! callbacks (`addCallback`, `setAuthenticator`), bans, the channel tree. The data types follow `MumbleServer.ice` of Mumble 1.5 and 1.6 (the same there).
 
 mod conn;
 mod error;
@@ -38,7 +38,7 @@ use tokio::net::ToSocketAddrs;
 
 pub use conn::Connection;
 pub use error::{Error, MumbleException};
-pub use types::{Channel, Registration, User, UserInfo, Version};
+pub use types::{Acl, Channel, ChannelAcl, Group, Registration, User, UserInfo, Version, perm};
 use wire::{Identity, Mode, Reader, Writer};
 
 /// A result of this crate.
@@ -272,6 +272,213 @@ impl Server {
     pub async fn kick_user(&self, session: i32, reason: &str) -> Result<()> {
         self.call_with("kickUser", Mode::Normal, |w| {
             w.int(session).string(reason);
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// One connected user's state.
+    pub async fn state(&self, session: i32) -> Result<User> {
+        let out = self
+            .call_with("getState", Mode::Idempotent, |w| {
+                w.int(session);
+            })
+            .await?;
+        User::read(&mut Reader::new(&out))
+    }
+
+    /// Sets a user's state: change what [`Server::state`] returned and write it back. The server
+    /// applies the channel (a move), `mute`, `deaf`, `suppress`, `priority_speaker`, `recording`,
+    /// `name` and `comment`; the rest is read only.
+    pub async fn set_state(&self, state: &User) -> Result<()> {
+        self.call_with("setState", Mode::Idempotent, |w| state.write(w)).await?;
+        Ok(())
+    }
+
+    /// Moves a connected user to `channel`.
+    pub async fn move_user(&self, session: i32, channel: i32) -> Result<()> {
+        let mut u = self.state(session).await?;
+        if u.channel != channel {
+            u.channel = channel;
+            self.set_state(&u).await?;
+        }
+        Ok(())
+    }
+
+    /// A text message to one user (HTML as the Mumble clients show it).
+    pub async fn send_message(&self, session: i32, text: &str) -> Result<()> {
+        self.call_with("sendMessage", Mode::Normal, |w| {
+            w.int(session).string(text);
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// A text message to a channel; with `tree`, to its subchannels too.
+    pub async fn send_message_channel(&self, channel: i32, tree: bool, text: &str) -> Result<()> {
+        self.call_with("sendMessageChannel", Mode::Normal, |w| {
+            w.int(channel).bool(tree).string(text);
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// The certificate chain a session connected with, DER, its own first (empty without one).
+    /// The account hash ([`Registration::cert_hash`]) is the SHA-1 of the first, as hex.
+    pub async fn certificate_list(&self, session: i32) -> Result<Vec<Vec<u8>>> {
+        let out = self
+            .call_with("getCertificateList", Mode::Idempotent, |w| {
+                w.int(session);
+            })
+            .await?;
+        Reader::new(&out).seq(1, |r| r.bytes())
+    }
+
+    /// Whether a session has [`perm`] bits `perm` in `channel`.
+    pub async fn has_permission(&self, session: i32, channel: i32, perm: i32) -> Result<bool> {
+        let out = self
+            .call_with("hasPermission", Mode::Normal, |w| {
+                w.int(session).int(channel).int(perm);
+            })
+            .await?;
+        Reader::new(&out).bool()
+    }
+
+    /// All [`perm`] bits a session has in `channel`.
+    pub async fn effective_permissions(&self, session: i32, channel: i32) -> Result<i32> {
+        let out = self
+            .call_with("effectivePermissions", Mode::Idempotent, |w| {
+                w.int(session).int(channel);
+            })
+            .await?;
+        Reader::new(&out).int()
+    }
+
+    /// A channel's ACL and groups, the inherited ones included (see [`ChannelAcl`]).
+    pub async fn acl(&self, channel: i32) -> Result<ChannelAcl> {
+        let out = self
+            .call_with("getACL", Mode::Idempotent, |w| {
+                w.int(channel);
+            })
+            .await?;
+        ChannelAcl::read(&mut Reader::new(&out))
+    }
+
+    /// Replaces a channel's own ACL and groups (the inherited ones in `acl` are left out).
+    pub async fn set_acl(&self, channel: i32, acl: &ChannelAcl) -> Result<()> {
+        self.call_with("setACL", Mode::Idempotent, |w| {
+            w.int(channel);
+            acl.write(w);
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Adds a session to `group` in `channel` until it disconnects (not stored).
+    pub async fn add_user_to_group(&self, channel: i32, session: i32, group: &str) -> Result<()> {
+        self.call_with("addUserToGroup", Mode::Idempotent, |w| {
+            w.int(channel).int(session).string(group);
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Takes back [`Server::add_user_to_group`].
+    pub async fn remove_user_from_group(&self, channel: i32, session: i32, group: &str) -> Result<()> {
+        self.call_with("removeUserFromGroup", Mode::Idempotent, |w| {
+            w.int(channel).int(session).string(group);
+        })
+        .await?;
+        Ok(())
+    }
+
+    pub async fn channel_state(&self, channel: i32) -> Result<Channel> {
+        let out = self
+            .call_with("getChannelState", Mode::Idempotent, |w| {
+                w.int(channel);
+            })
+            .await?;
+        Channel::read(&mut Reader::new(&out))
+    }
+
+    /// Changes a channel: name, parent, links, description, position (`id` says which).
+    pub async fn set_channel_state(&self, channel: &Channel) -> Result<()> {
+        self.call_with("setChannelState", Mode::Idempotent, |w| channel.write(w))
+            .await?;
+        Ok(())
+    }
+
+    /// Makes a channel under `parent`; returns its id.
+    pub async fn add_channel(&self, name: &str, parent: i32) -> Result<i32> {
+        let out = self
+            .call_with("addChannel", Mode::Normal, |w| {
+                w.string(name).int(parent);
+            })
+            .await?;
+        Reader::new(&out).int()
+    }
+
+    /// Removes a channel and its subchannels (who is in them goes to the parent).
+    pub async fn remove_channel(&self, channel: i32) -> Result<()> {
+        self.call_with("removeChannel", Mode::Normal, |w| {
+            w.int(channel);
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Account names by id (a missing one comes back empty).
+    pub async fn user_names(&self, ids: &[i32]) -> Result<BTreeMap<i32, String>> {
+        let out = self
+            .call_with("getUserNames", Mode::Idempotent, |w| {
+                w.ints(ids);
+            })
+            .await?;
+        Ok(Reader::new(&out)
+            .dict(5, |r| Ok((r.int()?, r.string()?)))?
+            .into_iter()
+            .collect())
+    }
+
+    /// Account ids by name, as the server matches them (-1 for none).
+    pub async fn user_ids(&self, names: &[&str]) -> Result<BTreeMap<String, i32>> {
+        let out = self
+            .call_with("getUserIds", Mode::Idempotent, |w| {
+                w.size(names.len());
+                for n in names {
+                    w.string(n);
+                }
+            })
+            .await?;
+        Ok(Reader::new(&out)
+            .dict(5, |r| Ok((r.string()?, r.int()?)))?
+            .into_iter()
+            .collect())
+    }
+
+    /// A configuration value of this virtual server as set over Ice or in its database (not the
+    /// ini file's defaults); empty when unset.
+    pub async fn conf(&self, key: &str) -> Result<String> {
+        let out = self
+            .call_with("getConf", Mode::Idempotent, |w| {
+                w.string(key);
+            })
+            .await?;
+        Reader::new(&out).string()
+    }
+
+    pub async fn all_conf(&self) -> Result<BTreeMap<String, String>> {
+        let out = self.call("getAllConf", Mode::Idempotent, &[]).await?;
+        Ok(Reader::new(&out)
+            .dict(2, |r| Ok((r.string()?, r.string()?)))?
+            .into_iter()
+            .collect())
+    }
+
+    /// Sets a configuration value (most take effect when the virtual server starts again).
+    pub async fn set_conf(&self, key: &str, value: &str) -> Result<()> {
+        self.call_with("setConf", Mode::Idempotent, |w| {
+            w.string(key).string(value);
         })
         .await?;
         Ok(())
