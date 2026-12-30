@@ -1,0 +1,19 @@
+[package]
+name = "mumble-ice"
+version = "0.1.0"
+description = "Async Rust client for the Mumble server's Ice admin API: speaks the Ice protocol itself, no ZeroC libraries or Slice compiler"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/thejoeejoee/mumble-ice"
+documentation = "https://docs.rs/mumble-ice"
+keywords = ["mumble", "murmur", "ice", "zeroc", "voip"]
+categories = ["api-bindings", "network-programming", "asynchronous"]
+readme = "README.md"
+exclude = ["/.github", "/rustfmt.toml"]
+
+[dependencies]
+tokio = { version = "1.49", features = ["net", "io-util", "time", "sync"] }
+
+[dev-dependencies]
+tokio = { version = "1.49", features = ["net", "io-util", "time", "sync", "macros", "rt-multi-thread"] }

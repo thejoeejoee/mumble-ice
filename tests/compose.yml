@@ -1,0 +1,13 @@
+# A throwaway Mumble server for the integration test:
+#   docker compose -f tests/compose.yml up -d
+#   MUMBLE_ICE_TEST_ADDR=127.0.0.1:6502 MUMBLE_ICE_TEST_SECRET=ci-secret cargo test --test server -- --nocapture
+services:
+  mumble:
+    image: mumblevoip/mumble-server:${MUMBLE_TAG:-latest}
+    ports: ["127.0.0.1:6502:6502"]
+    tmpfs: [/data]
+    environment:
+      MUMBLE_CONFIG_ICE: tcp -h 0.0.0.0 -p 6502
+      MUMBLE_CONFIG_ICESECRETWRITE: ci-secret
+      # the test fails logins on purpose: no autoban
+      MUMBLE_CONFIG_AUTOBANATTEMPTS: "0"
