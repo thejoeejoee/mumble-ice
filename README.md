@@ -65,14 +65,16 @@ variables:
 |---|---|
 | `Meta` | `getVersion`, `getUptime`, `getServer`, `getBootedServers`, `getAllServers`, `getSlice`, plus `default_server` |
 | `Server` accounts | `registerUser`, `unregisterUser`, `updateRegistration`, `getRegistration`, `getRegisteredUsers`, `verifyPassword`, plus `user_id` (exact name, Unicode case-insensitive) |
-| `Server` other | `id`, `isRunning`, `getUsers`, `getChannels`, `kickUser`, `getUptime` |
+| `Server` users | `getUsers`, `getState`, `setState` (plus `move_user`), `kickUser`, `sendMessage`, `getCertificateList`, `hasPermission`, `effectivePermissions`, `addUserToGroup`, `removeUserFromGroup` |
+| `Server` channels | `getChannels`, `getChannelState`, `setChannelState`, `addChannel`, `removeChannel`, `sendMessageChannel` |
+| `Server` ACLs | `getACL`, `setACL` (`ChannelAcl`: read, change, write back; the inherited entries stay out), the `perm` bits |
+| `Server` other | `id`, `isRunning`, `getUptime`, `getUserNames`, `getUserIds`, `getConf`, `getAllConf`, `setConf` |
 | Errors | every `MumbleServer.ice` exception as `MumbleException`, Ice's own failures, timeouts |
 
 Not covered yet:
 
 - callbacks: `addCallback`, `setAuthenticator`, that is, a servant the server calls back;
-- ACLs and groups, and bans;
-- changes to channel and user state;
+- bans, the log, textures, listeners (`startListening` …), starting and stopping virtual servers;
 - the channel tree (`getTree` returns a class).
 
 The wire layer (`mumble_ice::wire`) has what they need, except classes. Contributions welcome.
@@ -117,10 +119,15 @@ docker compose -f tests/compose.yml up -d    # a throwaway mumble-server (MUMBLE
 MUMBLE_ICE_TEST_ADDR=127.0.0.1:6502 MUMBLE_ICE_TEST_SECRET=ci-secret cargo test --test server -- --nocapture
 ```
 
-The integration test:
+The integration tests:
 
-- registers one account, changes it, verifies its password and removes it;
-- checks that a wrong secret is refused.
+- register one account, change it, verify its password and remove it;
+- check that a wrong secret is refused;
+- make two linked channels, write an ACL with a user entry and a group, read it back (and inherited in the
+  subchannel), set and restore a configuration value, remove the channels.
+
+The calls about a connected user (state, messages, certificates, permissions) are checked against a session
+that doesn't exist only: CI has no Mumble client.
 
 Run it against a throwaway server only.
 
